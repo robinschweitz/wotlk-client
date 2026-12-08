@@ -310,6 +310,7 @@ export class WorldClient {
       now: () => this.world.dateTime(), clock: () => performance.now(),
       nameOf: (guid) => this.chat.nameOf(guid), whenNamed: (guid, then) => this.chat.whenNamed(guid, then),
       unmodelled: (what) => this.log("calendar", new Error(`${what} is not handled by wotlk-client`)),
+      mapName: (map) => this.maps?.name(map), difficultyKey: (map, difficulty) => this.maps?.difficultyKey(map, difficulty),
     });
     this.creatures = new CreatureNames(session);
     this.creatures.onName = (entry) => {

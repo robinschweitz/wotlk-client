@@ -18,12 +18,17 @@ const TEXTS: Record<string, string> = {
   CALENDAR_ERROR_NEEDS_TITLE: "Der Termin braucht einen Titel.",
   CALENDAR_ERROR_ALREADY_INVITED_TO_EVENT_S: "%s ist bereits eingeladen.",
   CALENDAR_ERROR_EVENTS_EXCEEDED: "Ihr habt bereits %d Termine.",
+  RAID_DIFFICULTY_10PLAYER: "10 Spieler",
+  RAID_DIFFICULTY_25PLAYER: "25 Spieler",
 };
+const MAPS: Record<number, string> = { 603: "Ulduar", 631: "Eiskronenzitadelle" };
+const DIFFICULTY_KEYS = ["RAID_DIFFICULTY_10PLAYER", "RAID_DIFFICULTY_25PLAYER"];
 
 function setup(now: WowTime = { year: 26, month: 11, day: 0, hour: 18, minute: 0 }) {
   const handlers = new Map<number, (packet: WorldPacket) => void>();
   const sent: { opcode: number; payload: Uint8Array }[] = [];
   const events: unknown[][] = [];
+  const unmodelled: string[] = [];
   const names = new Map<bigint, string>([[PLAYER, "Test"], [MEMBER, "Raidmember"]]);
   const waiting = new Map<bigint, ((name: string) => void)[]>();
   let clock = 10_000;
@@ -37,6 +42,9 @@ function setup(now: WowTime = { year: 26, month: 11, day: 0, hour: 18, minute: 0
     clock: () => clock,
     nameOf: (guid) => names.get(guid),
     whenNamed: (guid, then) => { const known = names.get(guid); if (known) then(known); else waiting.set(guid, [...(waiting.get(guid) ?? []), then]); },
+    unmodelled: (what) => unmodelled.push(what),
+    mapName: (map) => MAPS[map],
+    difficultyKey: (map, difficulty) => (MAPS[map] ? DIFFICULTY_KEYS[difficulty] : undefined),
   });
   const ui = createInterface();
   calendar.install(ui.runtime);
@@ -49,7 +57,7 @@ function setup(now: WowTime = { year: 26, month: 11, day: 0, hour: 18, minute: 0
   };
   const receive = (opcode: number, payload: PacketWriter) => handlers.get(opcode)!({ opcode, payload: payload.toUint8Array() });
   const name = (guid: bigint, value: string) => { names.set(guid, value); for (const then of waiting.get(guid) ?? []) then(value); waiting.delete(guid); };
-  return { calendar, ui, sent, events, lua, receive, name, advance: (ms: number) => { clock += ms; } };
+  return { calendar, ui, sent, events, unmodelled, lua, receive, name, advance: (ms: number) => { clock += ms; } };
 }
 
 const named = (events: unknown[][], event: string) => events.filter((each) => each[0] === event);
@@ -189,6 +197,53 @@ test("the server's calendar: the player's events by their invites, pending invit
   assert.equal(lua("CalendarGetMonth()"), "12,2026,31,3");
   assert.equal(lua("CalendarGetMonth(-12)"), "12,2025,31,2");
   assert.equal(lua("CalendarGetDate()"), "3,12,1,2026");
+});
+
+test("raid lockouts: the server's list and its changes are RAID_LOCKOUT events on the reset day", () => {
+  const { events, unmodelled, lua, receive } = setup();
+  const now = encodeTime({ year: 26, month: 11, day: 0, hour: 18, minute: 0 });
+  // Resets on Wednesday 9 Dec 2026, 06:00 (7 days 12 hours on); seconds are cut to whole minutes.
+  const toReset = (7 * 24 + 12) * 3600 + 59;
+  const guildEvent = encodeTime({ year: 26, month: 11, day: 8, hour: 19, minute: 30 });
+  receive(OPCODES.SMSG_CALENDAR_SEND_CALENDAR, new PacketWriter().u32(0)
+    .u32(1).u64(4n).cString("Gildentreffen").u32(4).u32(guildEvent).u32(0x400).i32(-1).packedGuid(OTHER)
+    .u32(1_796_000_000).u32(now)
+    .u32(2).u32(631).u32(1).u32(toReset).u64(0x1234n).u32(603).u32(0).u32(toReset).u64(0x99n)
+    .u32(0).u32(0));
+  assert.equal(lua("CalendarGetNumDayEvents(0, 9)"), "3");
+  assert.equal(lua("(CalendarGetDayEvent(0, 9, 1))"), "Gildentreffen", "the player's and guild events sort first");
+  assert.equal(lua("CalendarGetDayEvent(0, 9, 2)"), "Eiskronenzitadelle,6,0,RAID_LOCKOUT,,0,,,1,,2,1,1,0,25 Spieler",
+    "a lockout is named by its map, with its difficulty; one with a difficulty has no sequence days (0x5C2030)");
+  assert.equal(lua("CalendarGetDayEvent(0, 9, 3)"), "Ulduar,6,0,RAID_LOCKOUT,,0,,,1,,1,1,1,1,10 Spieler");
+
+  // UPDATED: the lockout moves to its new day, with its new time.
+  const later = toReset + 7 * 24 * 3600 + 3600;
+  receive(OPCODES.SMSG_CALENDAR_RAID_LOCKOUT_UPDATED, new PacketWriter().u32(now).u32(631).u32(1).u32(toReset).u32(later));
+  assert.equal(lua("CalendarGetNumDayEvents(0, 9)"), "2");
+  assert.equal(lua("CalendarGetDayEvent(0, 16, 1)"), "Eiskronenzitadelle,7,0,RAID_LOCKOUT,,0,,,1,,2,1,1,0,25 Spieler");
+  // On the same day it stays as it is (0x5C3880 moves only a lockout whose day changed).
+  receive(OPCODES.SMSG_CALENDAR_RAID_LOCKOUT_UPDATED, new PacketWriter().u32(now).u32(631).u32(1).u32(later).u32(later + 3600));
+  assert.equal(lua("(select(2, CalendarGetDayEvent(0, 16, 1)))"), "7");
+
+  // ADDED: a new lock, counted from the packet's time; the day list is signalled and nothing is pending.
+  const listUpdates = named(events, "CALENDAR_UPDATE_EVENT_LIST").length;
+  receive(OPCODES.SMSG_CALENDAR_RAID_LOCKOUT_ADDED, new PacketWriter().u32(now).u32(631).u32(0).u32(toReset).u64(0x1235n));
+  assert.equal(named(events, "CALENDAR_UPDATE_EVENT_LIST").length, listUpdates + 1);
+  assert.deepEqual(named(events, "CALENDAR_ACTION_PENDING").at(-1), ["CALENDAR_ACTION_PENDING", false]);
+  assert.equal(lua("CalendarGetNumDayEvents(0, 9)"), "3");
+  assert.equal(lua("CalendarGetDayEvent(0, 9, 2)"), "Eiskronenzitadelle,6,0,RAID_LOCKOUT,,0,,,1,,1,1,1,1,10 Spieler");
+
+  // REMOVED: counted from now; a difficulty or instance of all ones matches any.
+  receive(OPCODES.SMSG_CALENDAR_RAID_LOCKOUT_REMOVED, new PacketWriter().u32(631).u32(0xffffffff).u32(toReset).u64(0xffffffffffffffffn));
+  assert.equal(lua("CalendarGetNumDayEvents(0, 9)"), "2", "Ulduar stays");
+  assert.equal(lua("CalendarGetNumDayEvents(0, 16)"), "1", "only the reset day is searched");
+  receive(OPCODES.SMSG_CALENDAR_RAID_LOCKOUT_REMOVED, new PacketWriter().u32(631).u32(1).u32(later).u64(0x9n));
+  assert.equal(lua("CalendarGetNumDayEvents(0, 16)"), "1", "another instance stays");
+  // A map of -1 removes every lockout.
+  receive(OPCODES.SMSG_CALENDAR_RAID_LOCKOUT_REMOVED, new PacketWriter().u32(0xffffffff));
+  assert.equal(lua("CalendarGetNumDayEvents(0, 9)"), "1");
+  assert.equal(lua("CalendarGetNumDayEvents(0, 16)"), "0");
+  assert.deepEqual(unmodelled, []);
 });
 
 test("packed times: the client's encoding, unset fields all ones", () => {

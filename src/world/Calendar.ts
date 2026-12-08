@@ -21,16 +21,20 @@
 //       packed GUID, event u64, title, description, type u8, repeat u8, max size u32, texture u32,
 //       flags u32, date u32, lockout date u32, guild u32, u32 invites, each packed GUID, level u8,
 //       status u8, moderator status u8, invite type u8, invite u64, response time u32, notes.
-//   SMSG_CALENDAR_COMMAND_RESULT (0x5C37D0): command u32, event name, name, result u32: a refusal,
+//   SMSG_CALENDAR_COMMAND_RESULT (0x6CD380): command u32, event name, name, result u32: a refusal,
 //     shown as CALENDAR_UPDATE_ERROR in the client's words.
+//   SMSG_CALENDAR_RAID_LOCKOUT_ADDED (0x5C37D0): time u32, map u32, difficulty u32, seconds to reset
+//     u32, instance u64; _REMOVED (0x5C07E0): map u32 (-1: every lockout, nothing follows),
+//     difficulty u32, seconds to reset u32, instance u64 (all ones match any); _UPDATED (0x5C3880):
+//     time u32, map u32, difficulty u32, old and new seconds to reset u32.
 //   SMSG_CALENDAR_SEND_NUM_PENDING (0x5B7CE0): u32 pending invites.
 // Every packet of the calendar group ends a pending action (0x5C3FE0) unless its clear byte says not.
 //
 // Times are the client's packed time (WowTime, 0x76CA60): minute 6 bits, hour 5, weekday 3, day-1 6,
 // month-1 4, year-2000 5, flags 2; an all-ones field is unset. "Now" is the game time the server sent.
 //
-// Not modelled: holidays, raid lockouts and raid resets (the day lists hold only the server's player
-// and guild events), guild events and announcements, arena team events, editing, removing, copying,
+// Raid lockouts are events of their own table (s_eventTables[2]) on the day the lock resets, shown as
+// RAID_LOCKOUT with the map's name and difficulty. Not modelled: holidays and raid resets, guild events and announcements, arena team events, editing, removing, copying,
 // signing up and answering invites, invite notes and the ignore list. Their packets reach `unmodelled`,
 // and their Lua functions stay the named "not implemented" error. CalendarAddEvent is a protected
 // action (CanPerformAction 19): add-on code may call it only during a click or key press
@@ -66,6 +70,10 @@ export interface CalendarHost {
   whenNamed(guid: bigint, then: (name: string) => void): void;
   /** A calendar packet the client handles and this one does not. */
   unmodelled?(what: string): void;
+  /** Map.dbc's name of a map. */
+  mapName?(map: number): string | undefined;
+  /** MapDifficulty.dbc's difficulty string (a GlobalStrings key) of a map and difficulty. */
+  difficultyKey?(map: number, difficulty: number): string | undefined;
 }
 
 interface Invite {
@@ -116,6 +124,8 @@ interface DayEvent {
   /** The player's relation: 0x1 pending invite, 0x2 moderator, 0x4 creator, 0x8 signed up or creator's. */
   flags: number;
   creator: bigint;
+  /** A raid lockout (type 0x80): its map (+0x94), difficulty (+0x90) and days in sequence (+0xC8). */
+  lockout?: { map: number; difficulty: number; sequenceDays: number };
 }
 
 interface PendingInvite { eventId: bigint; inviter: bigint; valid: boolean }
@@ -124,7 +134,7 @@ interface PendingInvite { eventId: bigint; inviter: bigint; valid: boolean }
 const INVITE_STATUS_ORDER = [9, 3, 6, 1, 7, 4, 2, 8, 5];
 const MONTH_NAMES = ["MONTH_JANUARY", "MONTH_FEBRUARY", "MONTH_MARCH", "MONTH_APRIL", "MONTH_MAY", "MONTH_JUNE", "MONTH_JULY", "MONTH_AUGUST", "MONTH_SEPTEMBER", "MONTH_OCTOBER", "MONTH_NOVEMBER", "MONTH_DECEMBER"];
 const WEEKDAY_NAMES = ["WEEKDAY_SUNDAY", "WEEKDAY_MONDAY", "WEEKDAY_TUESDAY", "WEEKDAY_WEDNESDAY", "WEEKDAY_THURSDAY", "WEEKDAY_FRIDAY", "WEEKDAY_SATURDAY"];
-/** SMSG_CALENDAR_COMMAND_RESULT's results and the strings Wow.exe shows for them (0x5C37D0), with the argument each takes. */
+/** SMSG_CALENDAR_COMMAND_RESULT's results and the strings Wow.exe shows for them (0x6CD380), with the argument each takes. */
 const COMMAND_RESULTS = new Map<number, [string, "count" | "name" | undefined, number?]>([
   [1, ["CALENDAR_ERROR_GUILD_EVENTS_EXCEEDED", "count", 100]], [2, ["CALENDAR_ERROR_EVENTS_EXCEEDED", "count", 30]],
   [3, ["CALENDAR_ERROR_SELF_INVITES_EXCEEDED", undefined]], [4, ["CALENDAR_ERROR_OTHER_INVITES_EXCEEDED", "name"]],
@@ -145,7 +155,7 @@ const COMMAND_RESULTS = new Map<number, [string, "count" | "name" | undefined, n
 ]);
 /** The calendar group's packets this client does not handle (0x5C3FE0 handles them). */
 const UNMODELLED = ["SMSG_CALENDAR_FILTER_GUILD", "SMSG_CALENDAR_ARENA_TEAM", "SMSG_CALENDAR_EVENT_INVITE_REMOVED", "SMSG_CALENDAR_EVENT_STATUS",
-  "SMSG_CALENDAR_RAID_LOCKOUT_ADDED", "SMSG_CALENDAR_RAID_LOCKOUT_REMOVED", "SMSG_CALENDAR_RAID_LOCKOUT_UPDATED", "SMSG_CALENDAR_EVENT_INVITE_REMOVED_ALERT",
+  "SMSG_CALENDAR_EVENT_INVITE_REMOVED_ALERT",
   "SMSG_CALENDAR_EVENT_INVITE_STATUS_ALERT", "SMSG_CALENDAR_EVENT_REMOVED_ALERT", "SMSG_CALENDAR_EVENT_UPDATED_ALERT",
   "SMSG_CALENDAR_EVENT_MODERATOR_STATUS_ALERT", "SMSG_CALENDAR_EVENT_INVITE_NOTES", "SMSG_CALENDAR_EVENT_INVITE_NOTES_ALERT"] as const;
 
@@ -170,6 +180,15 @@ export function decodeTime(packed: number): WowTime {
 function weekdayOf(time: WowTime): number {
   return new Date(Date.UTC(2000 + time.year, time.month, time.day + 1)).getUTCDay();
 }
+
+/** WowTime::AddMinutes (0x76C3F0). */
+function addMinutes(time: WowTime, minutes: number): WowTime {
+  const date = new Date(Date.UTC(2000 + time.year, time.month, time.day + 1, Math.max(0, time.hour), Math.max(0, time.minute) + minutes));
+  return { year: date.getUTCFullYear() - 2000, month: date.getUTCMonth(), day: date.getUTCDate() - 1, hour: date.getUTCHours(), minute: date.getUTCMinutes() };
+}
+
+/** Seconds to a reset as whole minutes, cut toward zero (Wow.exe divides the signed value by 60). */
+function wholeMinutes(seconds: number): number { return Math.trunc((seconds | 0) / 60); }
 
 /** Minutes since 2000 for ordering; unset hours and minutes count as 0. */
 function minutesOf(time: WowTime): number {
@@ -219,8 +238,8 @@ export class Calendar {
   #lastEvent = 0;
   #initialPending = 0;
   readonly #pending: PendingInvite[] = [];
-  /** The server's events by day: [0] the player's, [1] guild events and announcements (s_eventTables). */
-  readonly #tables = [new Map<string, DayEvent[]>(), new Map<string, DayEvent[]>()];
+  /** The server's events by day: [0] the player's, [1] guild events and announcements, [2] raid lockouts (s_eventTables). */
+  readonly #tables = [new Map<string, DayEvent[]>(), new Map<string, DayEvent[]>(), new Map<string, DayEvent[]>()];
   /** The shown months, the one before to the one after the calendar's month (s_days). */
   readonly #days: DayEvent[][][] = [[], [], []];
   #absMonth = -1;
@@ -243,6 +262,9 @@ export class Calendar {
       if (this.#initialPending !== before) host.emit("CALENDAR_UPDATE_PENDING_INVITES");
     });
     on(OPCODES.SMSG_CALENDAR_CLEAR_PENDING_ACTION, () => {});
+    on(OPCODES.SMSG_CALENDAR_RAID_LOCKOUT_ADDED, (reader) => this.#lockoutAdded(reader));
+    on(OPCODES.SMSG_CALENDAR_RAID_LOCKOUT_REMOVED, (reader) => this.#lockoutRemoved(reader));
+    on(OPCODES.SMSG_CALENDAR_RAID_LOCKOUT_UPDATED, (reader) => this.#lockoutUpdated(reader));
     for (const name of UNMODELLED) on(OPCODES[name], () => { host.unmodelled?.(name); });
     // Not part of the group: a refusal leaves through CalendarError, which ends the pending action.
     host.session.on(OPCODES.SMSG_CALENDAR_COMMAND_RESULT, (packet) => {
@@ -327,9 +349,18 @@ export class Calendar {
         return 15;
       }
       const start = decodeTime(event.start);
+      const lockout = event.lockout;
+      if (lockout) {
+        // 0x5C1070 for type 0x280: Map.dbc's name, no invite, the difficulty and MapDifficulty's name (0x634950).
+        const key = host.difficultyKey?.(lockout.map, lockout.difficulty);
+        const values = [host.mapName?.(lockout.map) ?? "", start.hour, start.minute, calendarType(event.type), "", 0, "", "", 1, "",
+          lockout.difficulty + 1, 1, 1, lockout.sequenceDays, key ? host.text(key) ?? key : ""];
+        for (const value of values) vm.push(value);
+        return 15;
+      }
       const creator = host.nameOf(event.creator);
       if (creator === undefined && event.creator !== 0n) host.whenNamed(event.creator, () => {});
-      // Holidays, raid lockouts and resets are not in the list, so title, texture and difficulty are the event's own.
+      // Holidays and raid resets are not in the list, so title, texture and difficulty are the event's own.
       const values = [event.title, start.hour, start.minute, calendarType(event.type), "", event.eventType + 1, "",
         event.flags & 0x4 ? "CREATOR" : event.flags & 0x2 ? "MODERATOR" : "", event.inviteStatus + 1, creator ?? "", 0,
         (event.type & 0x400) && (event.flags & 0x8) ? 2 : 1, 1, 1, ""];
@@ -497,7 +528,7 @@ export class Calendar {
 
   // ---------------------------------------------------------------- packets
 
-  /** PH_SMSG_CALENDAR_SEND_CALENDAR (0x5C29C0); lockouts, raid resets and holidays are not read. */
+  /** PH_SMSG_CALENDAR_SEND_CALENDAR (0x5C29C0); raid resets and holidays are not read. */
   #receiveCalendar(reader: PacketReader): void {
     this.#initialPending = 0;
     this.#pending.length = 0;
@@ -547,6 +578,14 @@ export class Calendar {
       if (event.creator !== 0n && this.#host.nameOf(event.creator) === undefined) this.#host.whenNamed(event.creator, () => {});
     }
     for (const pending of [...this.#pending]) if (!pending.valid || pending.inviter === 0n) this.#dropPending(pending);
+    // The server's time (unix seconds) and game time; each lockout resets that many seconds after it (0x5C316F).
+    reader.u32();
+    const sent = decodeTime(reader.u32());
+    const lockouts = reader.u32();
+    for (let index = 0; index < lockouts; index++) {
+      const map = reader.u32(), difficulty = reader.u32(), seconds = reader.u32();
+      this.#addLockout(map, difficulty, reader.u64(), addMinutes(sent, wholeMinutes(seconds)));
+    }
     count = this.#pending.length;
     this.#updateDisplayList(true);
     if (count) this.#host.emit("CALENDAR_UPDATE_PENDING_INVITES");
@@ -694,6 +733,64 @@ export class Calendar {
     });
   }
 
+  /** PH_SMSG_CALENDAR_RAID_LOCKOUT_ADDED (0x5C37D0): the lock resets that many seconds after the packet's time. */
+  #lockoutAdded(reader: PacketReader): void {
+    const sent = decodeTime(reader.u32());
+    const map = reader.u32(), difficulty = reader.u32(), seconds = reader.u32();
+    this.#addLockout(map, difficulty, reader.u64(), addMinutes(sent, wholeMinutes(seconds)));
+    this.#updateDisplayList(true);
+  }
+
+  /** PH_SMSG_CALENDAR_RAID_LOCKOUT_REMOVED (0x5C07E0): the lockouts of a map on the day it resets, counted from now. */
+  #lockoutRemoved(reader: PacketReader): void {
+    const map = reader.i32();
+    const table = this.#tables[2]!;
+    if (map < 0) table.clear();
+    else {
+      const difficulty = reader.u32(), seconds = reader.u32(), instance = reader.u64();
+      const now = this.#host.now();
+      if (now) {
+        const day = addMinutes(now, wholeMinutes(seconds));
+        this.#removeLockouts(dayKey(day.year, day.month, day.day), (event) => event.lockout!.map === map
+          && (difficulty === 0xffffffff || event.lockout!.difficulty === difficulty)
+          && (instance === 0xffffffffffffffffn || event.eventId === instance));
+      }
+    }
+    this.#updateDisplayList(true);
+  }
+
+  /** PH_SMSG_CALENDAR_RAID_LOCKOUT_UPDATED (0x5C3880): a lockout whose reset day changed moves to its new time. */
+  #lockoutUpdated(reader: PacketReader): void {
+    const sent = decodeTime(reader.u32());
+    const map = reader.u32(), difficulty = reader.u32();
+    const before = addMinutes(sent, wholeMinutes(reader.u32())), after = addMinutes(sent, wholeMinutes(reader.u32()));
+    const from = dayKey(before.year, before.month, before.day), to = dayKey(after.year, after.month, after.day);
+    if (from !== to) {
+      const moved = this.#removeLockouts(from, (event) => event.lockout!.map === map && event.lockout!.difficulty === difficulty);
+      for (const event of moved) { event.start = encodeTime(after); this.#insert(event, 2); }
+    }
+    this.#updateDisplayList(true);
+  }
+
+  /** CreateRaidLockoutEvent (0x5C2350): type 0x80, the instance in the event's id, no title; a difficulty is read as an end time by
+   * InsertEvent (0x5C2030), which leaves a lockout with a difficulty on its day with no sequence days. */
+  #addLockout(map: number, difficulty: number, instance: bigint, reset: WowTime): void {
+    this.#insert({
+      eventId: instance, title: "", eventType: -1, start: encodeTime(reset), type: 0x80, textureId: -1, inviteId: 0n, inviteStatus: 0,
+      flags: 0, creator: 0n, lockout: { map, difficulty, sequenceDays: difficulty === 0 ? 1 : 0 },
+    }, 2);
+  }
+
+  /** The lockouts of a day that `matches` takes, removed from the lockout table. */
+  #removeLockouts(key: string, matches: (event: DayEvent) => boolean): DayEvent[] {
+    const table = this.#tables[2]!;
+    const list = table.get(key) ?? [];
+    const removed = list.filter((event) => event.lockout && matches(event));
+    const kept = list.filter((event) => !removed.includes(event));
+    if (kept.length) table.set(key, kept); else table.delete(key);
+    return removed;
+  }
+
   /** CGCalendar::InsertEvent (0x5C2030) for a one-day event. */
   #insert(event: DayEvent, table: number): void {
     const start = decodeTime(event.start);
@@ -718,13 +815,15 @@ export class Calendar {
       else if (year <= 4) { year = 4; if (month <= 10) month = 10; }
       this.#setAbs(month, year);
     }
+    // QSortEvents names a lockout by its map (0x5BFEA4).
+    const title = (event: DayEvent) => (event.lockout ? this.#host.mapName?.(event.lockout.map) ?? "" : event.title);
     let month = (this.#absMonth + 11) % 12;
     let year = month === 11 ? this.#absYear - 1 : this.#absYear;
     for (let shown = 0; shown < 3; shown++) {
       const days: DayEvent[][] = [];
       for (let day = 0; day < 31; day++) {
         const list = this.#tables.flatMap((table) => table.get(dayKey(year, month, day)) ?? []);
-        days.push(list.sort(compareDayEvents));
+        days.push(list.sort((left, right) => compareDayEvents(left, right, title)));
       }
       this.#days[shown] = days;
       month = (month + 1) % 12;
@@ -829,12 +928,12 @@ function calendarType(flags: number): string {
   return "";
 }
 
-/** QSortEvents (0x5BFD20) for the events this client lists: pending invites first, then player and guild events, by start and title. */
-function compareDayEvents(left: DayEvent, right: DayEvent): number {
+/** QSortEvents (0x5BFD20) for the events this client lists: pending invites first, then player and guild events, then lockouts, by start and title. */
+function compareDayEvents(left: DayEvent, right: DayEvent, title: (event: DayEvent) => string): number {
   const pending = Number((right.flags & 0x1) !== 0) - Number((left.flags & 0x1) !== 0);
   if (pending) return pending;
   const own = Number((right.type & 0x543) !== 0) - Number((left.type & 0x543) !== 0);
   if (own) return own;
   if (left.start !== right.start) return left.start - right.start;
-  return left.title.toLowerCase().localeCompare(right.title.toLowerCase());
+  return title(left).toLowerCase().localeCompare(title(right).toLowerCase());
 }
