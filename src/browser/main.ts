@@ -41,6 +41,7 @@ import { guardPlaceholders, installMissingGlobals, installMissingMethods } from 
 import { Bindings } from "../world/Bindings.ts";
 import { Automation } from "./Automation.ts";
 import { linkAgent, testPage } from "./AgentLink.ts";
+import { DrawPace } from "./DrawPace.ts";
 import { WorldView } from "../world3d/WorldView.ts";
 import { formatString } from "../world/UnitTooltip.ts";
 import { Cursors, DEFAULT_CURSOR } from "./Cursors.ts";
@@ -933,6 +934,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
     last = now;
     const shown = current;
     if (shown) {
+      const draw = drawPace.due(now);
       // An item on the cursor is drawn as the cursor; the system pointer hides meanwhile.
       // So is a spell or an action bar item (its icon, 0x6165b0 / 0x616720).
       const held = worldClient?.cursor.held;
@@ -1003,16 +1005,21 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
         worldClient.death.tick();
         worldClient.frame();
         view.place(mover.position);
-        view.render(canvas.width, canvas.height);
-        afterWorldRender?.();
-      } else if (view) view.render(canvas.width, canvas.height);
+        if (draw) {
+          view.render(canvas.width, canvas.height);
+          afterWorldRender?.();
+        }
+      } else if (view && draw) view.render(canvas.width, canvas.height);
       // The glue screens' shown Model frames, under the interface.
-      if (shown.scene) shown.scene.render(modelFrames(shown), canvas.width, canvas.height);
+      if (shown.scene && draw) shown.scene.render(modelFrames(shown), canvas.width, canvas.height);
       const afterWorld = performance.now();
-      shown.renderer.render(canvas.width, canvas.height, shown.input, !view && !shown.scene);
+      if (draw) shown.renderer.render(canvas.width, canvas.height, shown.input, !view && !shown.scene);
       const end = performance.now();
       automation?.frameTime(end - work, { lua: afterLua - work, mover: moved ? moved - afterLua : 0, world: afterWorld - (moved || afterLua), interface: end - afterWorld });
-      automation?.afterRender();
+      if (draw) {
+        automation?.afterRender();
+        drawPace.done();
+      }
     }
     showLocaleSwitch(locale, shown);
     requestAnimationFrame(frame);
@@ -1064,8 +1071,10 @@ let active: Running | undefined;
 let switching = false;
 
 // Development: the automation interface (window.wotlk.agent, tools/agent.ts through the gateway).
+const drawPace = new DrawPace(import.meta.env.DEV ? location.search : "");
 const automation = import.meta.env.DEV
   ? new Automation({
+    drawPace,
     canvas, locale: () => active?.locale ?? "", view: () => active?.view(), client: () => active?.client(),
     switchLocale: (next) => switchLocale(next),
   })
