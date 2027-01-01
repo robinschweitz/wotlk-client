@@ -40,7 +40,7 @@ import { AddOns, type AddOnEntry } from "../world/AddOns.ts";
 import { guardPlaceholders, installMissingGlobals, installMissingMethods } from "../client/ClientApi.ts";
 import { Bindings } from "../world/Bindings.ts";
 import { Automation } from "./Automation.ts";
-import { linkAgent } from "./AgentLink.ts";
+import { linkAgent, testPage } from "./AgentLink.ts";
 import { WorldView } from "../world3d/WorldView.ts";
 import { formatString } from "../world/UnitTooltip.ts";
 import { Cursors, DEFAULT_CURSOR } from "./Cursors.ts";
@@ -1074,8 +1074,8 @@ function report(source: string, message: string, error?: unknown): void {
   console.error(`[${source}] ${message}`, ...(error === undefined ? [] : [error]));
   automation?.error(source, error === undefined ? message : `${message}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
 }
-// The page logged in with ?autologin=2 answers the agent as page 2 (node tools/agent.ts --page 2 …).
-if (automation && gateway) linkAgent(gateway, automation, new URLSearchParams(location.search).get("autologin") === "2" ? "2" : "1");
+// The page logged in with ?autologin=2 (or 3) answers the agent as page 2 (node tools/agent.ts --page 2 …).
+if (automation && gateway) linkAgent(gateway, automation, testPage(location.search));
 
 /**
  * The language switch (SPEC-M1 4.3): like /reload in the other language. On the glue screens at
@@ -1141,8 +1141,8 @@ function showLocaleSwitch(locale: ClientLocale, shown: Mounted | undefined): voi
  * AccountLogin_Login clears the password box itself.
  */
 async function autoLogin(runtime: UiRuntime): Promise<void> {
-  // ?autologin=2: the second test account (a second page, to group with the first).
-  const slot = new URLSearchParams(location.search).get("autologin") === "2" ? "2" : "1";
+  // ?autologin=2, =3: the second and third test account (further pages, to group with the first).
+  const slot = testPage(location.search);
   const response = await fetch(`${gateway}/v1/dev/test-login?slot=${slot}`);
   if (!response.ok) {
     console.warn(`[autologin] the gateway has no test login (${response.status}); start it with --test-login`);

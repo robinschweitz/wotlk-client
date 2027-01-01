@@ -80,8 +80,8 @@ export function checkAgentHost(config: GatewayConfig): void {
 }
 
 /**
- * The test logins by slot: "1" is TEST_ACCOUNT / TEST_PASSWORD (required), "2" TEST_ACCOUNT_2 /
- * TEST_PASSWORD_2 when set (a second page, e.g. to group with the first).
+ * The test logins by slot: "1" is TEST_ACCOUNT / TEST_PASSWORD (required), "2" and "3" TEST_ACCOUNT_2 /
+ * TEST_PASSWORD_2 and so on when set (further pages, e.g. to group with the first).
  */
 export function loadTestLogin(
   config: GatewayConfig,
@@ -95,7 +95,10 @@ export function loadTestLogin(
   const password = read("TEST_PASSWORD");
   if (!account || !password) throw new Error("--test-login: TEST_ACCOUNT/TEST_PASSWORD are not set (tools/create-test-account.ts)");
   const logins = new Map([["1", { account, password }]]);
-  const second = { account: read("TEST_ACCOUNT_2"), password: read("TEST_PASSWORD_2") };
-  if (second.account && second.password) logins.set("2", { account: second.account, password: second.password });
+  for (const slot of ["2", "3"]) {
+    const account = read(`TEST_ACCOUNT_${slot}`);
+    const password = read(`TEST_PASSWORD_${slot}`);
+    if (account && password) logins.set(slot, { account, password });
+  }
   return logins;
 }
