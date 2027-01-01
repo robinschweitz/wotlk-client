@@ -34,6 +34,7 @@
 //   locale {locale}               the language switch (enGB, deDE), as the page's buttons do it
 //   reload {search}               loads the page again (with this query, e.g. "?locale=enGB&autologin")
 
+import { needsPicture, type DrawPace } from "./DrawPace.ts";
 import { findPath } from "../world3d/PathFinder.ts";
 import { apiGaps } from "../client/ApiGaps.ts";
 import { findTarget, frames, runLua, texts, type Box, type FrameQuery } from "../client/Inspect.ts";
@@ -132,6 +133,8 @@ export function keyEvent(name: string): KeyboardEventInit {
 }
 
 export interface AutomationHost {
+  /** How often the page draws (?draw=light). */
+  readonly drawPace?: DrawPace;
   readonly canvas: HTMLCanvasElement;
   locale(): string;
   /** The language switch, as the page's buttons do it. */
@@ -214,6 +217,8 @@ export class Automation {
   }
 
   async run(command: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    // A page that draws rarely shows the current state first.
+    if (this.#host.drawPace?.light && this.#host.view() && needsPicture(command)) await this.#host.drawPace.fresh();
     const view = this.#host.view();
     const need = () => {
       if (!view) throw new Error("no interface is running yet");
