@@ -3,7 +3,13 @@
 
 import type { Automation } from "./Automation.ts";
 
-/** `page`: which page this is to the agent ("1", or "2" for the one logged in with ?autologin=2). */
+/** Which page this is, and which test account it logs in: "1", or "2" / "3" with ?autologin=2 / =3. */
+export function testPage(search: string): string {
+  const slot = new URLSearchParams(search).get("autologin");
+  return slot === "2" || slot === "3" ? slot : "1";
+}
+
+/** `page`: which page this is to the agent (`testPage`). */
 export function linkAgent(gateway: string, automation: Automation, page = "1"): void {
   const loop = async () => {
     for (;;) {
