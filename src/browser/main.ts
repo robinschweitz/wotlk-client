@@ -57,6 +57,7 @@ import { greyLevel } from "../world/QuestApi.ts";
 import { Dbc } from "../data/Dbc.ts";
 import { Mover } from "../world3d/Mover.ts";
 import { installMovementApi } from "../world3d/MovementApi.ts";
+import { installRealmLogApi, type LogSwitches } from "../world/RealmLogApi.ts";
 
 const LOCALE_KEY = "wotlk-web.locale";
 
@@ -349,6 +350,7 @@ async function boot(locale: ClientLocale, carry: { accountName?: string | undefi
       playerSpeed: () => controls.mover?.currentSpeed() ?? 0,
     });
       installMovementApi(runtime, { mover: () => controls.mover, camera: () => controls.view?.camera, cvar: (name) => cvars.get(name) });
+      installRealmLogApi(runtime, { cvar: (name) => cvars.get(name), logs });
       // ReloadUI (Wow.exe 0x5222E0) only asks for it; the next frame (0x512500's idle pass) reloads.
       // Taint is not modelled here, so it is never refused as ADDON_ACTION_BLOCKED.
       runtime.setGlobalFunction("ReloadUI", () => { setTimeout(() => { reloadUi().catch(failed); }, 0); return 0; });
@@ -1054,6 +1056,8 @@ const resize = () => {
 resize();
 window.addEventListener("resize", resize);
 
+/** The chat and combat log switches: the client's, so they outlive one interface (ReloadUI). */
+const logs: LogSwitches = { chat: false, combat: false };
 /** Frames drawn per second, smoothed (GetFramerate). */
 let framerate = 0;
 let active: Running | undefined;
