@@ -6,7 +6,7 @@ Every Lua function and widget method Wow.exe 3.3.5a (12340) registers, from its 
 (built, and the function's address is cited in src/), **built**, **stub** (a placeholder body),
 **missing**, **unchecked** (the page was not on that screen).
 
-Total 2976: traced 432, built 1245, stub 112, missing 1177, unchecked 10.
+Total 2976: traced 435, built 1245, stub 112, missing 1174, unchecked 10.
 
 ## Audit queue: built or stub, not traced, by call sites in the interface
 
@@ -900,7 +900,7 @@ traced 4, built 0, stub 0, missing 0, unchecked 0
 
 ## 0xac7a58: globals, 89
 
-traced 7, built 33, stub 7, missing 42, unchecked 0
+traced 9, built 33, stub 7, missing 40, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -911,8 +911,8 @@ traced 7, built 33, stub 7, missing 42, unchecked 0
 | GetLanguageByIndex | 0x500810 | built | 3 |
 | GetDefaultLanguage | 0x500910 | built | 4 |
 | DoEmote | 0x500980 | traced | 4 |
-| LoggingChat | 0x4fbd00 | missing | 3 |
-| LoggingCombat | 0x4fbd20 | missing | 3 |
+| LoggingChat | 0x4fbd00 | traced | 3 |
+| LoggingCombat | 0x4fbd20 | traced | 3 |
 | JoinChannelByName | 0x50daa0 | built |  |
 | JoinTemporaryChannel | 0x50daa0 | built |  |
 | JoinPermanentChannel | 0x50dac0 | built | 8 |
@@ -996,7 +996,7 @@ traced 7, built 33, stub 7, missing 42, unchecked 0
 
 ## 0xac80b0: globals, 310
 
-traced 62, built 88, stub 12, missing 148, unchecked 0
+traced 63, built 88, stub 12, missing 147, unchecked 0
 
 | Name | Wow.exe | Status | Uses |
 | --- | --- | --- | --- |
@@ -1205,7 +1205,7 @@ traced 62, built 88, stub 12, missing 148, unchecked 0
 | AcceptAreaSpiritHeal | 0x5262d0 | missing | 1 |
 | CancelAreaSpiritHeal | 0x522fa0 | missing | 1 |
 | GetMouseFocus | 0x516bf0 | built | 2 |
-| GetRealmName | 0x510e00 | missing | 1 |
+| GetRealmName | 0x510e00 | traced | 1 |
 | GetItemQualityColor | 0x510e20 | built | 4 |
 | GetItemInfo | 0x516c60 | built | 16 |
 | GetItemGem | 0x51c150 | missing |  |
